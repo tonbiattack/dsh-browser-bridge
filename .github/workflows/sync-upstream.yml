@@ -1,0 +1,65 @@
+name: sync upstream
+
+# 上流 C4Hy0/dsh-browser-bridge の更新を週次で取り込む。
+# fast-forward できるときだけ進め、分岐したら失敗させる。
+on:
+  schedule:
+    # 毎週月曜 03:00 UTC（日本時間 12:00）
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # SYNC_TOKEN が無ければ既定トークンを使う（どちらも contents: write が必要）
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/C4Hy0/dsh-browser-bridge.git
+          git fetch --no-tags upstream main
+
+      - name: Fast-forward when possible
+        id: merge
+        run: |
+          before=$(git rev-parse HEAD)
+
+          # 既に上流を含んでいる場合は何もしない
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "上流の更新はありません。" >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # こちらが遅れているだけなら fast-forward
+          if git merge-base --is-ancestor HEAD upstream/main; then
+            git merge --ff-only --no-edit upstream/main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "取り込んだコミット:"
+              echo '```'
+              git log --oneline "$before"..HEAD
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # 分岐している場合は自動で解決しない
+          echo "::error::フォークと上流が分岐しているため fast-forward できません。手動で解決してください。"
+          exit 1
+
+      - name: Push
+        if: steps.merge.outputs.changed == 'true'
+        run: git push origin HEAD:main
